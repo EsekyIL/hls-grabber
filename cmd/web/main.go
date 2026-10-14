@@ -47,6 +47,13 @@ func (h *hub) publish(stats downloader.DownloadStats) {
 	h.mu.Unlock()
 }
 
+// count — скільки вкладок тримають потік подій.
+func (h *hub) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.clients)
+}
+
 func (h *hub) snapshot() downloader.DownloadStats {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -190,16 +197,30 @@ func main() {
 	if err != nil {
 		// Без консолі повторний запуск мовчки помирав би на зайнятому порту.
 		// Якщо там уже наша панель, просто відкриваємо її.
+		//
+		// Вкладка, що вже під'єднана, — нової не відкриваємо: вона лягла б
+		// поза групою вкладок, де живе наявна.
 		if panelRunning(url) {
-			_ = openURL(url)
+			if openTabs(url) == 0 {
+				_ = openURL(url)
+			}
 			return
 		}
 		log.Fatal(err)
 	}
 	log.Printf("HLS Grabber is ready at %s", url)
 	if *openBrowser {
+		// Стара вкладка після перезапуску під'єднується сама (EventSource
+		// повторює спроби кожні кілька секунд). Чекаємо її до п'яти секунд —
+		// повернулась, то нової не треба; ні — вкладку закрили або браузер
+		// її приспав, тоді відкриваємо.
 		go func() {
-			time.Sleep(250 * time.Millisecond)
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+				if app.hub.count() > 0 {
+					return
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
 			_ = openURL(url)
 		}()
 	}
@@ -211,6 +232,9 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/config", s.saveConfig)
 	mux.HandleFunc("GET /api/status", s.getStatus)
 	mux.HandleFunc("POST /api/shutdown", s.shutdown)
+	mux.HandleFunc("GET /api/tabs", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]int{"tabs": s.hub.count()})
+	})
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("POST /api/download", s.startDownload)
 	mux.HandleFunc("POST /api/pause", func(w http.ResponseWriter, _ *http.Request) { writeResult(w, s.dl.Pause()) })
@@ -612,6 +636,23 @@ func (panelLog) Write(p []byte) (int, error) {
 }
 
 // panelRunning перевіряє, що на адресі відповідає саме HLS Grabber.
+// openTabs — скільки вкладок під'єднано до вже запущеної панелі.
+func openTabs(url string) int {
+	client := http.Client{Timeout: 2 * time.Second}
+	response, err := client.Get(url + "/api/tabs")
+	if err != nil {
+		return 0
+	}
+	defer response.Body.Close()
+	var body struct {
+		Tabs int `json:"tabs"`
+	}
+	if json.NewDecoder(response.Body).Decode(&body) != nil {
+		return 0
+	}
+	return body.Tabs
+}
+
 func panelRunning(url string) bool {
 	client := http.Client{Timeout: 2 * time.Second}
 	response, err := client.Get(url + "/api/status")

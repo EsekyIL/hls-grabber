@@ -1110,7 +1110,12 @@ $("#shutdown-panel").addEventListener("click", async () => {
   try {
     await api("/api/shutdown", {method: "POST"});
     events.close();
-    document.body.innerHTML = '<main style="display:grid;place-items:center;height:100vh;color:#a1a1aa;font:15px Geist,system-ui,sans-serif;text-align:center">Панель вимкнено.<br>Запусти hls-grabber-web.cmd, щоб відкрити знову.</main>';
+    document.body.innerHTML = '<main style="display:grid;place-items:center;height:100vh;color:#a1a1aa;font:15px Geist,system-ui,sans-serif;text-align:center">Панель вимкнено.<br>Запусти її знову ярликом — ця вкладка оживе сама.</main>';
+    // Вкладка чекає перезапуску й перезавантажується сама, лишаючись у своїй
+    // групі. Запуск бачить її (GET /api/tabs) і нової не відкриває.
+    setInterval(() => {
+      fetch("/api/status").then((r) => { if (r.ok) location.reload(); }).catch(() => {});
+    }, 2000);
   } catch (error) {
     toast(`Не вдалося вимкнути: ${error.message}`, "error");
   }
