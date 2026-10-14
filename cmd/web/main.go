@@ -635,7 +635,6 @@ func (panelLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// panelRunning перевіряє, що на адресі відповідає саме HLS Grabber.
 // openTabs — скільки вкладок під'єднано до вже запущеної панелі.
 func openTabs(url string) int {
 	client := http.Client{Timeout: 2 * time.Second}
@@ -653,6 +652,7 @@ func openTabs(url string) int {
 	return body.Tabs
 }
 
+// panelRunning перевіряє, що на адресі відповідає саме HLS Grabber.
 func panelRunning(url string) bool {
 	client := http.Client{Timeout: 2 * time.Second}
 	response, err := client.Get(url + "/api/status")
