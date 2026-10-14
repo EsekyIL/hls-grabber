@@ -14,8 +14,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -162,6 +164,14 @@ func main() {
 	// першим, бо MultiWriter зупиняється на першому ж writer'і з помилкою, а
 	// stderr без консолі саме такий.
 	log.SetOutput(io.MultiWriter(panelLog{}, os.Stderr))
+
+	// Падіння без консолі не лишає сліду: паніка друкується в stderr, якого
+	// немає. Тому стек аварії — у crash.log поруч із download.log.
+	if dir := filepath.Dir(config.DefaultLogFile()); os.MkdirAll(dir, 0o755) == nil {
+		if f, err := os.OpenFile(filepath.Join(dir, "crash.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+		}
+	}
 
 	cfg, err := config.Load()
 	if err != nil {
