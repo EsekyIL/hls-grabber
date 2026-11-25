@@ -28,8 +28,8 @@
 // initCDNMoviesEvents(id, translator_id, is_camrip, is_ads, is_director, …).
 // Фільм іде тим самим ендпоінтом, але з action=get_movie і трьома
 // прапорцями озвучки; kind каже, яким шляхом іти.
-function cdnPageParams() {
-  const html = document.documentElement.innerHTML;
+function cdnPageParams(pageDocument = document) {
+  const html = pageDocument.documentElement.innerHTML;
   const series = html.match(/initCDNSeries(?:Events)?\(\s*(\d+)\s*,\s*(\d+)/);
   const movie = series ? null : html.match(/initCDNMovies(?:Events)?\(\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+))?/);
   const init = series || movie;
@@ -41,7 +41,7 @@ function cdnPageParams() {
     camrip: movie?.[3] || "0",
     ads: movie?.[4] || "0",
     director: movie?.[5] || "0",
-    favs: document.querySelector("#ctrl_favs")?.value || "",
+    favs: pageDocument.querySelector("#ctrl_favs")?.value || "",
     root: root.endsWith("/") ? root : root + "/"
   };
 }
@@ -50,9 +50,14 @@ function cdnAvailable() {
   return Boolean(cdnPageParams().itemId);
 }
 
-async function cdnApi(params) {
-  const {root} = cdnPageParams();
-  const response = await fetch(`${location.origin}${root}ajax/get_cdn_series/?t=${Date.now()}`, {
+async function cdnApi(params, page) {
+  const {root} = page ? cdnPageParams(page.document) : cdnPageParams();
+  const origin = new URL(page ? page.url : location.href).origin;
+  const endpoint = `${origin}${root}ajax/get_cdn_series/?t=${Date.now()}`;
+  const referers = page && typeof playerReferers !== "undefined" ? playerReferers : null;
+  if(referers) referers.set(endpoint,page.url);
+  try {
+  const response = await fetch(endpoint, {
     method: "POST",
     // Куки обов'язкові: без сесії сайт віддає порожнечу або преміум-заглушку.
     credentials: "include",
@@ -68,6 +73,7 @@ async function cdnApi(params) {
   const data = await response.json();
   if (data && data.success === false) throw new Error(data.message || "сайт відмовив");
   return data;
+  } finally {if(referers) referers.delete(endpoint);}
 }
 
 // Розбирає рядок виду «[360p]url1 or url2,[1080p Ultra]url3».

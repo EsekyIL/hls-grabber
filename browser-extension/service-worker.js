@@ -1,3 +1,4 @@
+if(typeof importScripts === "function") importScripts("cdn-api.js","source-search.js","background-media.js");
 // Міст між сторінкою і локальною панеллю: ловить плейлисти й віддає їх у
 // /api/inbox, а сканеру повідомляє, що для поточного епізоду лінк уже є.
 
@@ -270,6 +271,9 @@ async function waitForContentScript(tabId, timeoutMs = 40000) {
 }
 
 async function runCommand(command, port) {
+  if (command.kind === "source-search") return runSourceSearch(command,port);
+  if (command.kind === "media-catalog") return runMediaCatalog(command,port);
+  if (command.kind === "stream-capture") return runStreamCapture(command,port);
   // Перевіряємо ДО відкриття вкладки: інакше людина дивиться сорок секунд
   // на порожнє очікування, щоб отримати «сторінка не відповіла» — при тому
   // що сторінка ні до чого.
@@ -331,6 +335,41 @@ async function runCommand(command, port) {
     if (!borrowed) {
       try { await chrome.tabs.remove(tab.id); } catch (_) {}
     }
+  }
+}
+
+// ── Захоплення потоку з будь-якої сторінки плеєра ─────────────────────────
+//
+// ReelFlow просить звук серії, яку віддає лише вбудований плеєр (Moon на AnimeON):
+// адресу потоку плеєр бере сам під час звичайного відтворення. Відкриваємо сторінку
+// у фоновій вкладці БЕЗ ЗВУКУ, беремо перший HLS-плейлист, який вона запитає, і
+// одразу закриваємо вкладку.
+const captureTabs = new Map();
+const CAPTURE_TIMEOUT = 45_000;
+async function runStreamCapture(command, port) {
+  let tab;
+  const send = async result => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/source-search/result`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: command.id, ...result}), signal: AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error("Грабер не прийняв адресу потоку.");
+  };
+  try {
+    if (!(await hasSiteAccess())) throw new Error("Надай Firefox-мосту доступ до сайтів.");
+    await send({state: "running"});
+    let resolveFound;
+    const found = new Promise(resolve => { resolveFound = resolve; });
+    // Спершу порожня вкладка без звуку й слухач, потім сторінка — щоб не пропустити ранній запит.
+    tab = await chrome.tabs.create({url: "about:blank", active: false});
+    captureTabs.set(tab.id, (url, referer) => resolveFound({url, referer}));
+    try { await chrome.tabs.update(tab.id, {muted: true}); } catch (_) {}
+    await chrome.tabs.update(tab.id, {url: command.url});
+    const timer = new Promise(resolve => setTimeout(() => resolve(null), CAPTURE_TIMEOUT));
+    const hit = await Promise.race([found, timer]);
+    if (!hit) throw new Error(`Плеєр не віддав потік за ${CAPTURE_TIMEOUT / 1000} с.`);
+    await send({state: "done", items: [{title: hit.referer || command.url, url: hit.url}]});
+  } catch (error) {
+    try { await send({state: "failed", error: error.message}); } catch (_) {}
+  } finally {
+    if (tab) { captureTabs.delete(tab.id); try { await chrome.tabs.remove(tab.id); } catch (_) {} }
   }
 }
 
@@ -410,6 +449,10 @@ async function resolveForPage(url, commands, port) {
     return;
   }
 
+  if(typeof isRezkaURL==='function' && isRezkaURL(url)) {
+    try{await backgroundRezkaResolve(url,commands,payload=>reportResolved(port,payload));}catch(error){await fail(error.message);}
+    return;
+  }
   let tab = null;
   let borrowed = false;
   try {
@@ -582,6 +625,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.webRequest.onBeforeRequest.addListener(
   details => {
     if (!PLAYLIST_RE.test(details.url)) return;
+    // Вкладка, відкрита для захоплення потоку (runStreamCapture): перший плейлист
+    // і є відповідь. Адреса фрейму плеєра — для Referer при завантаженні.
+    const capture = details.tabId >= 0 ? captureTabs.get(details.tabId) : null;
+    if (capture) { capture(details.url, details.documentUrl || details.originUrl || ""); return; }
     // Власні запити розширення не ловимо. Фон сам читає master-плейлист
     // ashdi, щоб дізнатись якості, і без цієї перевірки кожна така адреса
     // ще раз приходила в панель — без озвучки й сезону, дублем серії.
@@ -625,3 +672,51 @@ chrome.alarms.onAlarm.addListener(alarm => {
 heartbeat();
 pollCommands();
 pollResolves();
+
+async function waitForSearchPage(tabId, expectedURL, timeoutMs=40000) {
+  const deadline=Date.now()+timeoutMs;
+  const expected=new URL(expectedURL);
+  while(Date.now()<deadline) {
+    const current=await chrome.tabs.get(tabId);
+    let url;
+    try{url=new URL(current.url);}catch{}
+    // A newly created Firefox tab can report complete while still at about:blank.
+    // Script injection there reports misleading missing host permission errors.
+    if(current.status==="complete" && url?.protocol==="https:" && url.hostname===expected.hostname) return;
+    if(current.status==="complete" && current.url?.startsWith("about:neterror")) throw new Error("Firefox не зміг відкрити сторінку пошуку. Перевір доступ до сайту.");
+    await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  throw new Error("Сторінка пошуку довго відповідає. Перевір доступ до сайту у Firefox.");
+}
+
+async function runSourceSearch(command, port) {
+  const send=async result=>{const response=await fetch(`http://127.0.0.1:${port}/api/source-search/result`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:command.id,...result}),signal:AbortSignal.timeout(10000)});if(!response.ok)throw new Error('Грабер не прийняв пошук.');};
+  try{
+    if(!(await hasSiteAccess()))throw new Error('Надай Firefox-мосту доступ до сайтів.');
+    await send({state:'running'});const page=await readBackgroundPage(command.url);
+    const answer=extractSourceSearch(command.provider,page.document,command.url);if(answer.error)throw new Error(answer.error);
+    await send({state:'done',items:answer.items});
+  }catch(error){try{await send({state:'failed',error:error.message});}catch(_){}}
+}
+
+async function runMediaCatalog(command,port) {
+  let tab;
+  const send=async result=>{
+    const response=await fetch(`http://127.0.0.1:${port}/api/source-search/result`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:command.id,...result}),signal:AbortSignal.timeout(10000)});
+    if(!response.ok) throw new Error("Грабер не прийняв каталог серій.");
+  };
+  try {
+    if(!(await hasSiteAccess())) throw new Error("Надай Firefox-мосту доступ до сайтів.");
+    await send({state:"running"});
+    if(isRezkaURL(command.url)){await send({state:'done',catalog:await backgroundRezkaCatalog(command.url,command.voices||[])});return;}
+    tab=await chrome.tabs.create({url:command.url,active:false});
+    await waitForContentScript(tab.id);
+    const catalog=await chrome.tabs.sendMessage(tab.id,{type:"reelflow-catalog",voices:command.voices || []});
+    if(!catalog || catalog.error) throw new Error(catalog?.error || "Онови Firefox-міст і повтори отримання каталогу.");
+    await send({state:"done",catalog});
+  } catch(error) {
+    try{await send({state:"failed",error:error.message});}catch(_){}
+  } finally {
+    if(tab) try{await chrome.tabs.remove(tab.id);}catch(_){}
+  }
+}

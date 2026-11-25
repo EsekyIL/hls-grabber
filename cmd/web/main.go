@@ -73,8 +73,9 @@ type server struct {
 	bridgeVersion  string
 	// Черга команд у розширення та стан поточного сеансу. Докладно —
 	// у bridgecmd.go.
-	bridgeQueue   []*bridgeCommand
-	bridgeSession bridgeSession
+	bridgeQueue    []*bridgeCommand
+	bridgeSession  bridgeSession
+	sourceSearches map[string]*sourceSearchJob
 	// Запити свіжих посилань для черги. Докладно — у resolve.go.
 	resolveQueue   []*resolveCommand
 	resolveWaiters map[string]chan resolveResult
@@ -213,7 +214,7 @@ func main() {
 		// Вкладка, що вже під'єднана, — нової не відкриваємо: вона лягла б
 		// поза групою вкладок, де живе наявна.
 		if panelRunning(url) {
-			if openTabs(url) == 0 {
+			if *openBrowser && openTabs(url) == 0 {
 				_ = openURL(url)
 			}
 			return
@@ -257,6 +258,8 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/inbox", s.getInbox)
 	mux.HandleFunc("POST /api/inbox", s.addInbox)
 	mux.HandleFunc("DELETE /api/inbox", s.clearInbox)
+	mux.HandleFunc("GET /api/reelflow/downloads", s.managedDownloads)
+	mux.HandleFunc("POST /api/reelflow/downloads", s.managedDownloads)
 	mux.HandleFunc("GET /api/queue", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, s.queue.snapshot()) })
 	mux.HandleFunc("DELETE /api/queue/completed", func(w http.ResponseWriter, _ *http.Request) { writeResult(w, s.queue.clearFinished()) })
 	mux.HandleFunc("POST /api/queue/action", s.queueAction)
@@ -275,6 +278,11 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/bridge/heartbeat", s.bridgeHeartbeat)
 	mux.HandleFunc("GET /api/bridge/status", s.bridgeStatus)
 	// Канал у зворотний бік: панель наказує, розширення забирає.
+	mux.HandleFunc("POST /api/reelflow/catalog", s.startMediaCatalog)
+	mux.HandleFunc("POST /api/source-search", s.startSourceSearch)
+	mux.HandleFunc("GET /api/source-search/{id}", s.getSourceSearch)
+	mux.HandleFunc("POST /api/source-search/result", s.reportSourceSearch)
+	mux.HandleFunc("POST /api/stream-capture", s.startStreamCapture)
 	mux.HandleFunc("POST /api/bridge/probe", s.startBridgeProbe)
 	mux.HandleFunc("POST /api/bridge/scan", s.startBridgeScan)
 	mux.HandleFunc("GET /api/bridge/commands", s.takeBridgeCommands)

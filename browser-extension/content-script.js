@@ -553,6 +553,10 @@ async function resolveEpisode({translatorId, voice, season, episode}) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+  if(message?.type === "reelflow-catalog") {
+    reelflowCatalog(message.voices || []).then(respond).catch(error=>respond({error:error.message}));
+    return true;
+  }
   if (message?.type === "page-metadata") { respond(pageMetadata()); return; }
   if (message?.type === "resolve-episode") {
     resolveEpisode(message)
@@ -602,3 +606,34 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     return true;
   }
 });
+
+async function reelflowCatalog(selected) {
+  const summary= uakinoAvailable() ? await uakinoCatalog() : catalog();
+  if(!summary.supported) throw new Error(summary.error || "Сторінка не віддала список озвучок. Перевір доступ у Firefox.");
+  const result={title:summary.title,voices:summary.translators.map(voice=>({id:voice.id,name:voice.name})),episodes:[],notice:summary.notice || ""};
+  const available=new Map(result.voices.map(voice=>[voice.id,voice]));
+  for(const id of [...new Set(selected)]) {
+    const voice=available.get(id);
+    if(!voice) throw new Error("Вибрана озвучка більше недоступна. Онови список.");
+    if(uakinoAvailable()) {
+      const cache=await uakinoLoad();
+      const found=uakinoFindVoice(cache,id);
+      if(!found) continue;
+      const {entry,voice:sourceVoice}=found;
+      for(const episode of entry.playlist.episodes.filter(item=>item.voiceId===sourceVoice.id)) {
+        if(!/^\d+$/.test(String(episode.episode))) {result.notice="Деякі спеціальні серії мають нецілі номери й потребують окремої підготовки.";continue;}
+        result.episodes.push({page_url:entry.url,translator_id:sourceVoice.id,voice:sourceVoice.name,season:String(sourceVoice.season || entry.season),number:Number(episode.episode),title:episode.title || ""});
+      }
+    } else {
+      const params=cdnPageParams();
+      if(!params.itemId) throw new Error("Ця сторінка не підтримує отримання серій через API.");
+      const episodes=params.kind==="movie" ? [{season:"1",episode:"1",title:"Фільм"}] : cdnParseEpisodes((await cdnApi({id:params.itemId,translator_id:id,favs:params.favs,action:"get_episodes"})).episodes);
+      for(const episode of episodes) {
+        if(!/^\d+$/.test(String(episode.episode))) {result.notice="Деякі спеціальні серії мають нецілі номери й потребують окремої підготовки.";continue;}
+        result.episodes.push({page_url:location.href,translator_id:id,voice:voice.name,season:String(episode.season),number:Number(episode.episode),title:episode.title || ""});
+      }
+      await sleep(API_PACE_MIN);
+    }
+  }
+  return result;
+}

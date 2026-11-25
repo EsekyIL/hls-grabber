@@ -58,7 +58,7 @@ function loadBackground() {
   // Функції фонового скрипта живуть в області цієї функції — віддаємо ті,
   // які тести викликають напряму.
   // eslint-disable-next-line no-undef
-  calls.api = {pollResolves};
+  calls.api = {pollResolves,waitForSearchPage,runSourceSearch,runMediaCatalog,resolveForPage};
   return calls;
 }
 
@@ -128,4 +128,30 @@ test("свіжі посилання беруться в одній вкладц�
   assert.deepStrictEqual(created, [page], "на дві серії однієї сторінки — одна вкладка");
   assert.deepStrictEqual(removed, [7], "свою вкладку треба закрити");
   assert.deepStrictEqual(posted.map(p => [p.id, p.streams[0]?.urls[0]]), [["r1", "fresh-1"], ["r2", "fresh-2"]]);
+});
+
+test("search waits for the target page, not completed about:blank", async()=>{
+ const {api}=loadBackground();await new Promise(resolve=>setImmediate(resolve));
+ const pages=[{status:"complete",url:"about:blank"},{status:"loading",url:"https://rezka.ag/search/?q=Noragami"},{status:"complete",url:"https://rezka.ag/search/?q=Noragami"}];
+ let reads=0;chrome.tabs.get=async()=>pages[Math.min(reads++,pages.length-1)];
+ await api.waitForSearchPage(1,"https://rezka.ag/search/?q=Noragami",2000);
+ assert.strictEqual(reads,3);
+});
+
+test('source lookup never opens a tab, including a browser challenge failure',async()=>{
+ const {api}=loadBackground();await new Promise(r=>setImmediate(r));let created=0,posted=[];
+ chrome.permissions={contains:async()=>true};chrome.tabs.create=async()=>{created++;throw Error('unexpected tab');};
+ global.fetch=async(url,init)=>{if(url.endsWith('/api/source-search/result'))posted.push(JSON.parse(init.body));return {ok:true,json:async()=>[]};};
+ global.readBackgroundPage=async()=>({document:{}});global.extractSourceSearch=()=>({items:[{title:'Show',url:'https://rezka.ag/1-show.html'}]});
+ await api.runSourceSearch({id:'lookup',url:'https://rezka.ag/search/',provider:'rezka'},8787);assert.equal(posted.at(-1).state,'done');assert.equal(created,0);
+ global.readBackgroundPage=async()=>{throw Error('browser challenge');};posted=[];
+ await api.runSourceSearch({id:'blocked',url:'https://rezka.ag/search/',provider:'rezka'},8787);assert.equal(posted.at(-1).state,'failed');assert.equal(created,0);
+});
+test('Rezka catalog and link refresh work without creating or activating tabs',async()=>{
+ const {api}=loadBackground();await new Promise(r=>setImmediate(r));let created=0,posted=[];chrome.permissions={contains:async()=>true};chrome.tabs.create=async()=>{created++;throw Error('unexpected tab');};
+ global.fetch=async(url,init)=>{if(init?.body)posted.push(JSON.parse(init.body));return {ok:true,json:async()=>[]};};
+ global.isRezkaURL=()=>true;global.backgroundRezkaCatalog=async()=>({voices:[{id:'1',name:'Team'}],episodes:[{number:8}]});
+ await api.runMediaCatalog({id:'catalog',url:'https://rezka.ag/1-show.html',voices:['1']},8787);assert.equal(posted.at(-1).catalog.episodes[0].number,8);
+ global.backgroundRezkaResolve=async(url,commands,report)=>{for(const c of commands)await report({id:c.id,streams:[{quality:'1080p',urls:['https://cdn.test/a.m3u8']}]});};
+ await api.resolveForPage('https://rezka.ag/1-show.html',[{id:'resolve'}],8787);assert.equal(posted.at(-1).id,'resolve');assert.equal(created,0);
 });

@@ -29,14 +29,19 @@ const (
 	// probeCommand відкриває сторінку й повертає перелік озвучок. Окремо від
 	// сканування, бо вибирати озвучки має людина, а для цього їх спершу
 	// треба показати.
-	probeCommand bridgeCommandKind = "probe"
-	scanCommand  bridgeCommandKind = "scan"
+	probeCommand        bridgeCommandKind = "probe"
+	scanCommand         bridgeCommandKind = "scan"
+	sourceSearchCommand bridgeCommandKind = "source-search"
+	mediaCatalogCommand bridgeCommandKind = "media-catalog"
+	// streamCaptureCommand — відкрити сторінку плеєра у фоні й віддати перший HLS-плейлист.
+	streamCaptureCommand bridgeCommandKind = "stream-capture"
 )
 
 type bridgeCommand struct {
 	ID        string            `json:"id"`
 	Kind      bridgeCommandKind `json:"kind"`
 	URL       string            `json:"url"`
+	Provider  string            `json:"provider,omitempty"`
 	Voices    []string          `json:"voices,omitempty"`
 	CreatedAt time.Time         `json:"createdAt"`
 }
@@ -141,9 +146,15 @@ func (s *server) takeBridgeCommands(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	taken := s.bridgeQueue
 	s.bridgeQueue = nil
-	if len(taken) > 0 {
-		s.bridgeSession.State = "running"
-		s.bridgeSession.UpdatedAt = time.Now()
+	for _, command := range taken {
+		if command.Kind == sourceSearchCommand || command.Kind == mediaCatalogCommand {
+			if job := s.sourceSearches[command.ID]; job != nil && job.State == "queued" {
+				job.State = "running"
+			}
+		} else if s.bridgeSession.Command != nil && s.bridgeSession.Command.ID == command.ID {
+			s.bridgeSession.State = "running"
+			s.bridgeSession.UpdatedAt = time.Now()
+		}
 	}
 	s.lastBridgeSeen = time.Now()
 	s.mu.Unlock()

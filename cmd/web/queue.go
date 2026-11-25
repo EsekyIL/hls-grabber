@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,9 +20,12 @@ import (
 )
 
 type queueJob struct {
-	ID   string `json:"id"`
-	Mode string `json:"mode"`
-	URL  string `json:"url"`
+	ID           string `json:"id"`
+	ClientKey    string `json:"client_key,omitempty"`
+	FinalPath    string `json:"final_path,omitempty"`
+	ExpectedSize int64  `json:"expected_size,omitempty"`
+	Mode         string `json:"mode"`
+	URL          string `json:"url"`
 	// Mirrors — запасні адреси того самого потоку. Сайт віддає кілька CDN на
 	// одну якість («url1 or url2»), і коли перший відповідає 403 або рве
 	// з'єднання, решта зазвичай живі.
@@ -229,6 +234,24 @@ func (q *queueManager) runJob(ctx context.Context, job *queueJob) error {
 		retries = 0
 	}
 
+	if job.URL == "" && refreshable {
+		q.note(job, "Отримую посилання на вибрану серію через Firefox")
+		fresh, refreshErr := q.refresh(ctx, job)
+		if refreshErr != nil {
+			return refreshErr
+		}
+		if len(fresh) == 0 {
+			return errors.New("сайт не віддав аудіопотік")
+		}
+		urls = fresh
+		q.mu.Lock()
+		job.URL, job.Mirrors = fresh[0], cleanMirrors(fresh[0], fresh[1:])
+		saveErr := q.saveLocked()
+		q.mu.Unlock()
+		if saveErr != nil {
+			return saveErr
+		}
+	}
 	var err error
 	for attempt := 0; attempt <= retries; attempt++ {
 		if attempt > 0 {
@@ -295,7 +318,8 @@ func worthRepeating(ctx context.Context, err error) bool {
 // не знайдено yt-dlp — повториться так само, тільки пізніше.
 func retryable(err error) bool {
 	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr)
+	var networkError net.Error
+	return errors.As(err, &exitErr) || errors.As(err, &networkError) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, downloader.ErrTemporaryHTTP)
 }
 
 // note показує в черзі й на панелі, що відбувається між спробами.
@@ -310,6 +334,12 @@ func (q *queueManager) note(job *queueJob, message string) {
 }
 
 func (q *queueManager) runDownloader(ctx context.Context, job *queueJob, url string) error {
+	if job.Mode == "audio" {
+		return q.dl.DownloadAudio(ctx, url, job.Title, job.FinalPath)
+	}
+	if job.Mode == "file" {
+		return q.dl.DownloadFile(ctx, url, job.Title, job.FinalPath, job.ExpectedSize)
+	}
 	if job.Mode == "movie" {
 		return q.dl.DownloadMovie(ctx, url, job.Title, job.OutputDir)
 	}
