@@ -3,9 +3,9 @@
     "hls-grabber-bridge@local": {
       "updates": [
         {
-          "version": "1.17.0",
-          "update_link": "https://raw.githubusercontent.com/EsekyIL/hls-grabber/main/updates/hls-grabber-bridge-1.17.0.xpi",
-          "update_hash": "sha256:c56719e0fd85ae036ea4f80afb6ed9f5de612db7eb5ffbdd96f9aad69590dc33",
+          "version": "1.18.0",
+          "update_link": "https://raw.githubusercontent.com/EsekyIL/hls-grabber/main/updates/hls-grabber-bridge-1.18.0.xpi",
+          "update_hash": "sha256:c0743d302859a211b7b1e10bd2c49b29bea9f2c0514143786678540bfc5a5965",
           "applications": {
             "gecko": {
               "strict_min_version": "121.0"
