@@ -2,6 +2,8 @@ let scanCancelled = false;
 let scanRunning = false;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const nodeText = node => (node?.getAttribute("title") || node?.textContent || "").replace(/\s+/g, " ").trim();
+// Назва озвучки з урахуванням прапорця мови (rezka-voice.js).
+const voiceText = node => rezkaVoiceOf(node, nodeText(node));
 const active = selector => document.querySelector(`${selector}.active`) || document.querySelector(selector);
 
 // Скільки чекати на плейлист після кліку, перш ніж визнати епізод пропущеним.
@@ -124,7 +126,7 @@ function pageMetadata() {
   return {
     title: document.querySelector('meta[property="og:title"]')?.content || document.title,
     pageUrl: location.href,
-    voice: nodeText(voiceNode) || single?.name || "",
+    voice: voiceText(voiceNode) || single?.name || "",
     translatorId: voiceNode?.dataset.translator_id || single?.id || "",
     season: seasonNode?.dataset.tab_id || seasonNode?.textContent?.match(/\d+/)?.[0] || "",
     episode: episodeNode?.dataset.episode_id || episodeNode?.textContent?.match(/\d+/)?.[0] || ""
@@ -146,7 +148,7 @@ function singleVoice() {
   for (const row of document.querySelectorAll(".b-post__info tr")) {
     const cells = row.querySelectorAll("td");
     if (cells.length >= 2 && /в\s+перев|в\s+перекл/i.test(nodeText(cells[0]))) {
-      name = nodeText(cells[1]);
+      name = voiceText(cells[1]);
       break;
     }
   }
@@ -157,7 +159,7 @@ function catalog() {
   const single = singleVoice();
   const translators = single
     ? [single]
-    : [...document.querySelectorAll(".b-translator__item")].map(node => ({id: node.dataset.translator_id || "", name: nodeText(node), active: node.classList.contains("active")})).filter(item => item.id);
+    : [...document.querySelectorAll(".b-translator__item")].map(node => ({id: node.dataset.translator_id || "", name: voiceText(node), active: node.classList.contains("active")})).filter(item => item.id);
   return {
     title: pageMetadata().title,
     supported: translators.length > 0 || Boolean(document.querySelector(".b-simple_episode__item")),
@@ -197,7 +199,7 @@ async function movieScan(translatorIds) {
   for (const translatorId of translatorIds) {
     if (scanCancelled) break;
     const node = document.querySelector(`.b-translator__item[data-translator_id="${CSS.escape(translatorId)}"]`);
-    const voice = nodeText(node) || singleVoice()?.name || "";
+    const voice = voiceText(node) || singleVoice()?.name || "";
     // Прапорці озвучки: з її пункту в списку, а для єдиної — з ініціалізації.
     const flags = node
       ? {is_camrip: node.dataset.camrip || "0", is_ads: node.dataset.ads || "0", is_director: node.dataset.director || "0"}
@@ -249,7 +251,7 @@ async function apiScan(translatorIds) {
     if (scanCancelled) break;
 
     const node = document.querySelector(`.b-translator__item[data-translator_id="${CSS.escape(translatorId)}"]`);
-    const voice = nodeText(node) || singleVoice()?.name || "";
+    const voice = voiceText(node) || singleVoice()?.name || "";
 
     let list;
     try {
@@ -448,7 +450,7 @@ async function scan(translatorIds) {
       const translator = document.querySelector(`.b-translator__item[data-translator_id="${CSS.escape(translatorId)}"]`);
       if (!translator) continue;
       await clickAndWait(translator, 900);
-      const voice = nodeText(translator);
+      const voice = voiceText(translator);
       for (const seasonNode of [...document.querySelectorAll(".b-simple_season__item")]) {
         if (scanCancelled) break;
         await clickAndWait(seasonNode, 650);
@@ -535,7 +537,7 @@ async function resolveEpisode({translatorId, voice, season, episode}) {
   if (uakinoAvailable()) return uakinoResolve({translatorId, voice, episode});
   if (!cdnAvailable()) throw new Error("ця сторінка не віддає адрес через API сайту");
   if (!translatorId && voice) {
-    const node = [...document.querySelectorAll(".b-translator__item")].find(item => nodeText(item) === voice);
+    const node = [...document.querySelectorAll(".b-translator__item")].find(item => voiceText(item) === voice || nodeText(item) === voice);
     translatorId = node?.dataset.translator_id || "";
   }
   // Серіал з однією озвучкою списку озвучок не має взагалі — тоді номер
