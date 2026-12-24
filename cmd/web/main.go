@@ -156,7 +156,10 @@ type downloadItem struct {
 }
 
 func main() {
-	openBrowser := flag.Bool("open", false, "open the web interface")
+	// Браузер відкриваємо за замовчуванням: людина, що скачала .exe з релізу
+	// й двічі клацнула по ньому, інакше не побачила б нічого — вікно консолі
+	// панель ховає сама. З терміналу без браузера: -open=false.
+	openBrowser := flag.Bool("open", true, "open the web interface (-open=false to skip)")
 	port := flag.Int("port", 8787, "local server port")
 	flag.Parse()
 
