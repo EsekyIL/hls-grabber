@@ -45,6 +45,9 @@ yt-dlp і ffmpeg ставити не треба, панель качає їх с
 Налаштування й черга лежать у `%APPDATA%`, тож `.exe` можна будь-коли
 замінити новішим.
 
+Новий реліз збирає GitHub Actions (`.github/workflows/release.yml`): досить
+запушити тег, наприклад `git tag v0.3.1 && git push origin v0.3.1`.
+
 ### Збірка з коду
 
 ```powershell

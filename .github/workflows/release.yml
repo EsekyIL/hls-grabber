@@ -1,0 +1,56 @@
+# Реліз: тег v* → тести, .exe під Windows, SHA-256, реліз на GitHub.
+#
+#   git tag v0.3.1 && git push origin v0.3.1
+#
+# Опис релізу — .github/release-notes.md (як скачати й запустити) плюс
+# перелік змін, який GitHub складає сам. Якщо реліз із цим тегом уже є
+# (наприклад, створений вручну), файли в ньому замінюються.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релізу, напр. v0.3.1 (має вже існувати)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Тести
+        run: go test ./...
+
+      - name: Збірка .exe
+        run: |
+          mkdir -p dist
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath -ldflags "-s -w" -o dist/hls-grabber-web.exe ./cmd/web
+          cd dist && sha256sum hls-grabber-web.exe > hls-grabber-web.exe.sha256
+          cat hls-grabber-web.exe.sha256
+
+      - name: Реліз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/hls-grabber-web.exe dist/hls-grabber-web.exe.sha256 --clobber
+          else
+            gh release create "$TAG" dist/hls-grabber-web.exe dist/hls-grabber-web.exe.sha256 \
+              --title "$TAG" --notes-file .github/release-notes.md --generate-notes
+          fi
