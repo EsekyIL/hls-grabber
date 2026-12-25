@@ -71,6 +71,8 @@ type server struct {
 	inbox          []inboxItem
 	lastBridgeSeen time.Time
 	bridgeVersion  string
+	// Підписаний .xpi, завантажений кнопкою «Встановити розширення».
+	extensionXPI []byte
 	// Черга команд у розширення та стан поточного сеансу. Докладно —
 	// у bridgecmd.go.
 	bridgeQueue    []*bridgeCommand
@@ -296,6 +298,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/extension/prepare", s.prepareExtension)
 	mux.HandleFunc("POST /api/extension/setup", s.openExtensionSetup)
 	mux.HandleFunc("POST /api/extension/open", s.openInFirefox)
+	mux.HandleFunc("GET /api/extension/bridge.xpi", s.serveExtensionXPI)
 }
 
 func (s *server) queueAction(w http.ResponseWriter, r *http.Request) {

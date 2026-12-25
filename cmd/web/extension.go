@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -222,37 +225,68 @@ func extensionUpdateURL() (string, error) {
 	return manifest.Settings.Gecko.UpdateURL, nil
 }
 
-// latestExtensionLink читає updates.json і повертає адресу найновішого .xpi.
-func latestExtensionLink(client *http.Client, updateURL, id string) (string, string, error) {
+// latestExtensionLink читає updates.json і повертає адресу найновішого .xpi,
+// його версію й update_hash («sha256:…», якщо він є).
+func latestExtensionLink(client *http.Client, updateURL, id string) (string, string, string, error) {
 	response, err := client.Get(updateURL)
 	if err != nil {
-		return "", "", fmt.Errorf("не вдалося прочитати список оновлень: %w", err)
+		return "", "", "", fmt.Errorf("не вдалося прочитати список оновлень: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("список оновлень: сервер відповів %d", response.StatusCode)
+		return "", "", "", fmt.Errorf("список оновлень: сервер відповів %d", response.StatusCode)
 	}
 	var updates struct {
 		Addons map[string]struct {
 			Updates []struct {
 				Version    string `json:"version"`
 				UpdateLink string `json:"update_link"`
+				UpdateHash string `json:"update_hash"`
 			} `json:"updates"`
 		} `json:"addons"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&updates); err != nil {
-		return "", "", fmt.Errorf("список оновлень незрозумілий: %w", err)
+		return "", "", "", fmt.Errorf("список оновлень незрозумілий: %w", err)
 	}
-	var link, version string
+	var link, version, hash string
 	for _, update := range updates.Addons[id].Updates {
 		if update.UpdateLink != "" && (version == "" || compareVersions(update.Version, version) > 0) {
-			link, version = update.UpdateLink, update.Version
+			link, version, hash = update.UpdateLink, update.Version, update.UpdateHash
 		}
 	}
 	if link == "" {
-		return "", "", errors.New("у списку оновлень ще немає жодної підписаної версії")
+		return "", "", "", errors.New("у списку оновлень ще немає жодної підписаної версії")
 	}
-	return link, version, nil
+	return link, version, hash, nil
+}
+
+// maxExtensionSize — стеля для завантаженого .xpi: розширення важить ~120 КБ.
+const maxExtensionSize = 20 << 20
+
+// downloadExtension завантажує підписаний .xpi і звіряє його з update_hash.
+func downloadExtension(client *http.Client, link, hash string) ([]byte, error) {
+	response, err := client.Get(link)
+	if err != nil {
+		return nil, fmt.Errorf("не вдалося завантажити розширення: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("розширення: сервер відповів %d", response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxExtensionSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("не вдалося завантажити розширення: %w", err)
+	}
+	if len(data) > maxExtensionSize {
+		return nil, errors.New("розширення завелике, щось не те")
+	}
+	if want, ok := strings.CutPrefix(strings.ToLower(hash), "sha256:"); ok {
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != want {
+			return nil, errors.New("контрольна сума розширення не збігається з updates.json")
+		}
+	}
+	return data, nil
 }
 
 // compareVersions порівнює «1.13.2» і «1.9.0» за числами, а не як рядки.
@@ -307,17 +341,31 @@ func (s *server) openInFirefox(w http.ResponseWriter, r *http.Request) {
 
 	target, version := "about:addons", ""
 	if request.Target == "install" {
+		// Адресу .xpi з GitHub Firefoxу не віддаємо: raw.githubusercontent
+		// шле його як application/octet-stream з nosniff, і Firefox просто
+		// скачує файл замість запропонувати встановлення. Тож панель бере
+		// .xpi сама, звіряє хеш і віддає його зі своєї адреси з типом
+		// application/x-xpinstall (serveExtensionXPI).
 		updateURL, err := extensionUpdateURL()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		link, latest, err := latestExtensionLink(&http.Client{Timeout: 15 * time.Second}, updateURL, extensionID())
+		client := &http.Client{Timeout: 60 * time.Second}
+		link, latest, hash, err := latestExtensionLink(client, updateURL, extensionID())
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err)
 			return
 		}
-		target, version = link, latest
+		data, err := downloadExtension(client, link, hash)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		s.mu.Lock()
+		s.extensionXPI = data
+		s.mu.Unlock()
+		target, version = "http://"+r.Host+"/api/extension/bridge.xpi", latest
 	}
 
 	if err := exec.Command(firefox, "-new-tab", target).Start(); err != nil {
@@ -325,4 +373,19 @@ func (s *server) openInFirefox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"opened": target, "version": version})
+}
+
+// serveExtensionXPI віддає завантажений підписаний .xpi з типом, на який
+// Firefox відповідає пропозицією встановити розширення.
+func (s *server) serveExtensionXPI(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	data := s.extensionXPI
+	s.mu.Unlock()
+	if len(data) == 0 {
+		writeError(w, http.StatusNotFound, errors.New("спершу натисни «Встановити розширення» в Діагностиці"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-xpinstall")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
 }
