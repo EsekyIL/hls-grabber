@@ -141,8 +141,7 @@ Videos/
 Розширення для Firefox (`browser-extension`): міст до сайту, вшитий у
 панель. Будова описана в [ARCHITECTURE.md](ARCHITECTURE.md).
 
-Потрібно: Go 1.24+, для підпису розширення Node.js і API-ключі
-addons.mozilla.org.
+Потрібно: Go 1.24+.
 
 ```powershell
 go build -o build/bin/hls-grabber-web.exe ./cmd/web
@@ -153,35 +152,6 @@ go build -o build/bin/hls-grabber-web.exe ./cmd/web
 панель не ховає вікно терміналу, і її вивід лишається в ньому.
 
 Тести: `go test ./...` і `node --test tools/*.test.js browser-extension/*.test.js`.
-
-### Реліз
-
-GitHub Actions (`.github/workflows/release.yml`) збирає `.exe` і викладає
-реліз сам, досить запушити тег:
-
-```powershell
-git tag v0.3.1
-git push origin v0.3.1
-```
-
-Опис релізу береться з `.github/release-notes.md`, а перелік змін GitHub
-додає сам.
-
-### Розширення
-
-Після змін у розширенні підніми `version` у `browser-extension/manifest.json`
-і `Version` у `browser-extension/assets.go`, потім запусти:
-
-```powershell
-.\sign-extension.ps1
-```
-
-Скрипт бере ключі AMO зі змінних `WEB_EXT_API_KEY` / `WEB_EXT_API_SECRET`
-або з `.env` у корені (він у `.gitignore`), а якщо їх немає, питає й
-пропонує зберегти. Він підписує розширення як непубліковане, кладе `.xpi`
-і `updates.json` у `updates/`, комітить і пушить. Firefox раз на добу читає
-`updates/updates.json` з гілки `main` і ставить новішу версію. Ту саму
-версію AMO двічі не підписує.
 
 ## Обмеження
 
