@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,7 +35,7 @@ func TestLatestExtensionLinkPicksNewest(t *testing.T) {
 	}))
 	defer server.Close()
 
-	link, version, err := latestExtensionLink(server.Client(), server.URL, "hls-grabber-bridge@local")
+	link, version, _, err := latestExtensionLink(server.Client(), server.URL, "hls-grabber-bridge@local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +50,7 @@ func TestLatestExtensionLinkEmptyList(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if _, _, err := latestExtensionLink(server.Client(), server.URL, "hls-grabber-bridge@local"); err == nil || !strings.Contains(err.Error(), "немає жодної") {
+	if _, _, _, err := latestExtensionLink(server.Client(), server.URL, "hls-grabber-bridge@local"); err == nil || !strings.Contains(err.Error(), "немає жодної") {
 		t.Fatalf("expected empty-list error, got %v", err)
 	}
 }
@@ -74,5 +76,44 @@ func TestStaticFilesAreNotCachedBlindly(t *testing.T) {
 		if got := recorder.Header().Get("Cache-Control"); got != want {
 			t.Fatalf("%s: Cache-Control = %q, want %q", path, got, want)
 		}
+	}
+}
+
+func TestDownloadExtensionChecksHash(t *testing.T) {
+	payload := []byte("signed-xpi-bytes")
+	sum := sha256.Sum256(payload)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	data, err := downloadExtension(server.Client(), server.URL, "sha256:"+hex.EncodeToString(sum[:]))
+	if err != nil || string(data) != string(payload) {
+		t.Fatalf("expected payload, got %q, %v", data, err)
+	}
+	if _, err := downloadExtension(server.Client(), server.URL, "sha256:"+strings.Repeat("0", 64)); err == nil {
+		t.Fatal("expected hash mismatch error")
+	}
+}
+
+func TestServeExtensionXPIUsesInstallType(t *testing.T) {
+	s := &server{}
+	recorder := httptest.NewRecorder()
+	s.serveExtensionXPI(recorder, httptest.NewRequest("GET", "/api/extension/bridge.xpi", nil))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 before download, got %d", recorder.Code)
+	}
+
+	s.extensionXPI = []byte("xpi")
+	recorder = httptest.NewRecorder()
+	s.serveExtensionXPI(recorder, httptest.NewRequest("GET", "/api/extension/bridge.xpi", nil))
+	// Саме цей тип змушує Firefox запропонувати встановлення, а не просто
+	// скачати файл.
+	if got := recorder.Header().Get("Content-Type"); got != "application/x-xpinstall" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	if recorder.Body.String() != "xpi" {
+		t.Fatalf("unexpected body %q", recorder.Body.String())
 	}
 }
